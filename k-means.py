@@ -3,28 +3,22 @@ import numpy as np
 from pyspark import SparkConf, SparkContext
 
 def get_datapoints(filePath):
-    all_points = [list(map(float, point.split())) 
-    for point in open(filePath, "r").readlines()]
+    with open(filePath, "r") as f:
+        all_points = [list(map(float, line.split())) for line in f if line.strip()]
     all_points = np.array(all_points)
 
     return all_points
 
 def initialization(all_points, k):
-    centroids = np.array(np.ones((k, 58)) * np.inf)
-    centroids[0,:] = all_points[0]
-    i = 1
-    while i < k:
-        distances = []
-        for j in range(len(all_points)):
-            if all_points[j].tolist() not in centroids.tolist():
-                diff = np.linalg.norm(all_points[j] - centroids, axis=1)
-                min_ = np.min(diff)
-                distances.append((min_, j))
-        distances = sorted(distances, key=lambda x: x[0], reverse=True)
-        farthest = distances[0]
-        index = farthest[1]
-        centroids[i,:] = all_points[index]
-        i += 1
+    # Farthest-first: start with the first point, then repeatedly add the point
+    # whose distance to its nearest chosen centroid is the largest.
+    centroids = np.empty((k, all_points.shape[1]))
+    centroids[0, :] = all_points[0]
+    nearest = np.linalg.norm(all_points - all_points[0], axis=1)
+    for i in range(1, k):
+        index = int(np.argmax(nearest))
+        centroids[i, :] = all_points[index]
+        nearest = np.minimum(nearest, np.linalg.norm(all_points - all_points[index], axis=1))
 
     return centroids
 
@@ -32,33 +26,45 @@ def closestCentroid(x, centroids):
     diff = np.linalg.norm(np.array(x) - centroids, axis=1)
     closestCentroid_ = np.argmin(diff)
     return int(closestCentroid_)
-            
+
 def findDiameter(cluster):
+    # Largest distance between any two points of the cluster.
     cluster = np.array(cluster)
-    candidates = []
+    diameter = 0.0
     for i in range(len(cluster)):
         diff = np.linalg.norm(cluster - cluster[i], axis=1)
-        candidates.append(np.max(diff))
+        diameter = max(diameter, float(np.max(diff)))
 
-    diameter = sorted(candidates, reverse=True)[0]
     return diameter
 
 
-conf = SparkConf()
-sc = SparkContext(conf=conf)
-filePath = sys.argv[1]
-k = int(sys.argv[2])
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        print("Usage: spark-submit k-means.py <points_file> <k>", file=sys.stderr)
+        sys.exit(1)
 
-allPoints = get_datapoints(filePath)
+    filePath = sys.argv[1]
+    k = int(sys.argv[2])
 
-centroids = initialization(allPoints, k)
-centroidsBRC = sc.broadcast(centroids)
+    allPoints = get_datapoints(filePath)
+    distinctPoints = len(np.unique(allPoints, axis=0))
+    if not 1 <= k <= distinctPoints:
+        print("k must be between 1 and the number of distinct points (%d)" % distinctPoints, file=sys.stderr)
+        sys.exit(1)
 
-dataset = sc.parallelize(allPoints.tolist())
-assigned = dataset.map(lambda point: (closestCentroid(point, np.array(centroidsBRC.value)), point))
-groupedClusters = assigned.groupByKey()\
-    .map(lambda x : (x[0], list(x[1])))
-diameters = groupedClusters.map(lambda x: findDiameter(x[1])).collect()
+    conf = SparkConf()
+    sc = SparkContext(conf=conf)
 
-averageDiameter = float(np.mean(np.array(list(diameters))))
-print(averageDiameter)
+    centroids = initialization(allPoints, k)
+    centroidsBRC = sc.broadcast(centroids)
+
+    dataset = sc.parallelize(allPoints.tolist())
+    assigned = dataset.map(lambda point: (closestCentroid(point, centroidsBRC.value), point))
+    groupedClusters = assigned.groupByKey()\
+        .map(lambda x : (x[0], list(x[1])))
+    diameters = groupedClusters.map(lambda x: findDiameter(x[1])).collect()
+
+    averageDiameter = float(np.mean(np.array(list(diameters))))
+    print(averageDiameter)
+
+    sc.stop()

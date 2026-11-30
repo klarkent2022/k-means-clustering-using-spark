@@ -67,7 +67,7 @@ k-means-clustering-using-spark/
 
 The data matches the shape of the UCI **Spambase** dataset (57 word/character frequency and capital-run-length features plus a 0/1 label in the last column). The script treats all 58 columns as coordinates.
 
-To use your own data, provide a whitespace-separated file with one point per line. The dimension is currently hard-coded to `58` in `initialization()`, so change that value (or replace it with `all_points.shape[1]`) for other datasets.
+To use your own data, provide a whitespace-separated file with one point per line. The number of dimensions is read from the data, so any dimension works. `k` must be between 1 and the number of distinct points; the script stops with a clear message otherwise.
 
 ---
 
@@ -119,7 +119,7 @@ A single number: the average diameter of the `k` clusters.
 <average diameter as a float>
 ```
 
-Spark also writes its usual logs to stderr. To hide most of them, add `sc.setLogLevel("ERROR")` after the `SparkContext` is created.
+Spark also writes its usual logs to stderr. To hide most of them, add `sc.setLogLevel("ERROR")` after the `SparkContext` is created. Running the script without both arguments prints a usage message.
 
 ---
 
@@ -165,7 +165,7 @@ Two things stand out:
 
 | Function | Runs on | Purpose |
 |----------|---------|---------|
-| `get_datapoints(filePath)` | Driver | Reads the file into a NumPy array of shape `(n, 58)` |
+| `get_datapoints(filePath)` | Driver | Reads the file into a NumPy array of shape `(n, d)` |
 | `initialization(all_points, k)` | Driver | Picks `k` centroids with the farthest-first heuristic |
 | `closestCentroid(x, centroids)` | Workers | Returns the index of the nearest centroid for one point |
 | `findDiameter(cluster)` | Workers | Returns the maximum pairwise distance inside one cluster |
@@ -184,9 +184,8 @@ diameters = clusters.map(lambda x: findDiameter(x[1])).collect()
 ## Limitations
 
 - **Single pass.** Centroids are not updated after the assignment step.
-- **Driver-side initialization.** Choosing centroids runs on the driver over the full dataset (`O(k x n)` distance computations), so it does not scale to data that does not fit in memory.
+- **Driver-side initialization.** Choosing centroids runs on the driver over the full dataset (`O(k x n)` vectorized distance computations), so it does not scale to data that does not fit in memory.
 - **Quadratic diameter.** `findDiameter` compares every point with every other point in a cluster (`O(m^2)` per cluster of size `m`), and `groupByKey` pulls whole clusters into a single worker.
-- **Hard-coded dimension** of 58 in `initialization`.
 - The label column (if present) is used as a feature.
 
 ---
@@ -195,7 +194,6 @@ diameters = clusters.map(lambda x: findDiameter(x[1])).collect()
 
 - Add a Lloyd's iteration loop (recompute means with `reduceByKey`, re-broadcast, repeat until centroids stop moving).
 - Use k-means++ or k-means|| for scalable, randomized initialization.
-- Infer the dimension from the data instead of hard-coding it.
 - Report other metrics too, such as within-cluster sum of squares or average distance to centroid.
 - Compare against `pyspark.ml.clustering.KMeans` as a baseline.
 
