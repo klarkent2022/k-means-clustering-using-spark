@@ -12,6 +12,7 @@ A PySpark job that clusters a 58-dimensional dataset with **farthest-point initi
 - [Getting started](#getting-started)
 - [Output](#output)
 - [Choosing k](#choosing-k)
+- [Results on the sample data](#results-on-the-sample-data)
 - [Code walkthrough](#code-walkthrough)
 - [Limitations](#limitations)
 - [Ideas for improvement](#ideas-for-improvement)
@@ -20,18 +21,9 @@ A PySpark job that clusters a 58-dimensional dataset with **farthest-point initi
 
 ## How it works
 
-```
-kmeans.txt ──► load points (NumPy) ──► pick k initial centroids (farthest-point)
-                                                │
-                                                ▼ broadcast to workers
-                     Spark RDD of points ──► assign each point to closest centroid
-                                                │
-                                                ▼ groupByKey
-                                         clusters ──► diameter of each cluster
-                                                │
-                                                ▼ collect + mean
-                                       average diameter (printed)
-```
+<p align="center">
+  <img src="docs/pipeline.svg" alt="Spark job flow: driver loads points and picks centroids, executors assign, group and measure diameters" width="100%">
+</p>
 
 1. **Load** every line of the input file as a vector of floats.
 2. **Initialize centroids** on the driver with the farthest-first heuristic:
@@ -39,6 +31,10 @@ kmeans.txt ──► load points (NumPy) ──► pick k initial centroids (far
    - each next centroid is the point whose distance to its *nearest* already-chosen centroid is the largest.
 
    This spreads the starting centroids across the data and avoids picking two centroids that are close together.
+
+<p align="center">
+  <img src="docs/farthest-first.svg" alt="Farthest-first initialization shown on 2-D example data for k = 1, 2 and 4" width="100%">
+</p>
 3. **Broadcast** the centroids to every Spark worker.
 4. **Assign** every point to its closest centroid (Euclidean distance) with a `map`.
 5. **Group** points by cluster with `groupByKey`.
@@ -139,6 +135,29 @@ done
 ```
 
 The average diameter drops as `k` grows, because clusters get smaller. Look for the point where it stops dropping quickly: increasing `k` beyond that adds clusters without making them much tighter. A common approach is to double `k` until the improvement is small, then search between the last two values.
+
+---
+
+## Results on the sample data
+
+Average diameter on `kmeans.txt` for `k` = 1, 2, 4, 8 and 16. These numbers come from a NumPy re-run of the exact same algorithm (farthest-first init, one assignment pass, max pairwise distance), so they match what the Spark job prints:
+
+<p align="center">
+  <img src="docs/diameter-vs-k.svg" alt="Bar chart: average diameter 15,840 at k=1, 8,713 at k=2, 2,018 at k=4, 1,003 at k=8, 505 at k=16" width="100%">
+</p>
+
+| k | Average diameter | Cluster sizes |
+|--:|-----------------:|---------------|
+| 1 | 15,840 | 4601 |
+| 2 | 8,713 | 4596, 5 |
+| 4 | 2,018 | 4594, 5, 1, 1 |
+| 8 | 1,003 | 4320, 234, 31, 9, 3, 2, 1, 1 |
+| 16 | 505 | 3947, 350, 132, 55, 45, 38, 10, 10, 3, 2, 2, 2, 2, 1, 1, 1 |
+
+Two things stand out:
+
+- The average diameter roughly **halves every time `k` doubles** from 4 to 16, so there is no sharp elbow in this range.
+- Farthest-first picks **outliers first**: most points stay in one big cluster while several clusters hold a single far-away point (diameter 0). That pulls the average down, so a smaller average here does not always mean the main clusters got tighter. Scaling the features or using k-means++ would give more balanced clusters.
 
 ---
 
